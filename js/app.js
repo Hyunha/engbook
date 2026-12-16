@@ -26,7 +26,14 @@
   }
   function merge(other) {
     Object.keys(other.done || {}).forEach(function (k) {
-      if (!state.done[k] || other.done[k].best > state.done[k].best) state.done[k] = other.done[k];
+      var mine = state.done[k], theirs = other.done[k];
+      if (!mine) { state.done[k] = theirs; return; }
+      state.done[k] = {
+        best: Math.max(mine.best || 0, theirs.best || 0),
+        passed: !!(mine.passed || theirs.passed),
+        hard: Math.max(mine.hard || 0, theirs.hard || 0),
+        hardTried: !!(mine.hardTried || theirs.hardTried)
+      };
     });
     Object.assign(state.cleared, other.cleared || {});
     Object.keys(other.wrong || {}).forEach(function (k) {
@@ -86,17 +93,20 @@
   }
   function lessonById(id) { return LESSONS.find(function (l) { return l.id === id; }); }
   function partOf(l) { return PARTS.find(function (p) { return p.id === l.part; }); }
-  function allQuestions(lessons) {
+  function allQuestions(lessons, hard) {
     var out = [];
     lessons.forEach(function (l) {
-      l.quiz.forEach(function (q, i) { out.push(Object.assign({}, q, { qid: l.id + ":" + i, lesson: l })); });
+      (hard ? l.hard : l.quiz).forEach(function (q, i) {
+        out.push(Object.assign({}, q, { qid: l.id + ":" + (hard ? "h" : "") + i, lesson: l, hard: !!hard }));
+      });
     });
     return out;
   }
   function questionById(qid) {
     var bits = qid.split(":"), l = lessonById(bits[0]);
-    if (!l || !l.quiz[+bits[1]]) return null;
-    return Object.assign({}, l.quiz[+bits[1]], { qid: qid, lesson: l });
+    if (!l) return null;
+    var hard = bits[1].charAt(0) === "h", q = (hard ? l.hard : l.quiz)[+bits[1].replace("h", "")];
+    return q ? Object.assign({}, q, { qid: qid, lesson: l, hard: hard }) : null;
   }
 
   /* ---------- 듣기 ---------- */
@@ -191,10 +201,11 @@
   }
 
   /* ---------- 퀴즈 ---------- */
-  var TYPE_NAME = { choice: "고르기", fill: "빈칸 채우기", order: "단어 배열", fix: "틀린 곳 찾기" };
+  var TYPE_NAME = { choice: "고르기", fill: "빈칸 채우기", order: "단어 배열", fix: "틀린 곳 찾기", write: "문장 쓰기" };
   function fullAnswer(q) {
     if (q.type === "choice") return q.o[q.a];
     if (q.type === "fill") return q.a[0];
+    if (q.type === "write") return q.a[0] + (/^(What a|How smart)/.test(q.a[0]) ? "!" : /^(Is|Are|Was|Were|Does|Did|Can|Where|What)\b/.test(q.a[0]) ? "?" : ".");
     if (q.type === "order") return q.a + (/\?$/.test(q.q) ? "?" : ".");
     if (q.type === "fix") return q.to === "(삭제)" ? q.s[q.at] + " 빼기" : q.s[q.at] + " → " + q.to;
     return "";
@@ -246,7 +257,7 @@
         foot.append(h("div", { class: "row" }, nextBtn));
         nextBtn.focus({ preventScroll: true });
       }
-      c.append(h("div", { class: "q-meta" }, h("span", { text: TYPE_NAME[q.type] + (opts.showLesson ? " · " + q.lesson.title : "") }), h("span", { text: (i + 1) + " / " + questions.length })));
+      c.append(h("div", { class: "q-meta" }, h("span", { text: (q.hard ? "심화 · " : "") + TYPE_NAME[q.type] + (opts.showLesson ? " · " + q.lesson.title : "") }), h("span", { text: (i + 1) + " / " + questions.length })));
       c.append(build(q, finish), foot);
       return c;
     }
@@ -254,7 +265,7 @@
   }
   function build(q, finish) {
     if (q.type === "choice") return buildChoice(q, finish);
-    if (q.type === "fill") return buildFill(q, finish);
+    if (q.type === "fill" || q.type === "write") return buildFill(q, finish);
     if (q.type === "order") return buildOrder(q, finish);
     return buildFix(q, finish);
   }
@@ -272,13 +283,13 @@
   function buildFill(q, finish) {
     var input = h("input", { id: "fill-" + q.qid.replace(":", "-"), type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "답 쓰기" });
     var btn = h("button", { class: "btn main", type: "submit", text: "확인" });
-    var form = h("form", { class: "fill-in", onsubmit: function (ev) {
+    var form = h("form", { class: "fill-in" + (q.type === "write" ? " wide" : ""), onsubmit: function (ev) {
       ev.preventDefault();
       if (!input.value.trim()) { input.focus(); return; }
       input.disabled = true; btn.disabled = true;
       finish(q.a.some(function (a) { return norm(a) === norm(input.value); }));
     } }, input, btn);
-    return h("div", { class: "quiz" }, h("p", { class: "q-text", text: q.q }), h("p", { class: "q-en", lang: "en", text: q.en }), form);
+    return h("div", { class: "quiz" }, h("p", { class: "q-text", text: q.q }), q.en ? h("p", { class: "q-en" + (q.type === "write" ? " src" : ""), lang: "en", text: q.en }) : null, form);
   }
   function buildOrder(q, finish) {
     var picked = [], locked = false;
@@ -365,7 +376,7 @@
           return h("li", {}, h("a", { href: "#lesson-" + l.id },
             h("span", { class: "num", text: String(n) }),
             h("span", {}, h("span", { class: "l-title", text: l.title }), h("span", { class: "l-one", text: l.one })),
-            pill));
+            h("span", {}, pill, d && d.hardTried ? h("span", { class: "pill hard", text: "심화 " + d.hard + "점" }) : null)));
         })));
     });
 
@@ -428,10 +439,32 @@
       } });
     }
     start();
+    var hardMount = h("div", { class: "quiz", id: "hard-quiz" });
+    function hardIntro() {
+      hardMount.replaceChildren(h("div", { class: "row" },
+        h("button", { class: "btn", type: "button", text: "심화 문제 풀기 (" + l.hard.length + "문제)", onclick: startHard })));
+    }
+    function startHard() {
+      runQuiz(hardMount, allQuestions([l], true), { onDone: function (right) {
+        var score = Math.round(right / l.hard.length * 100);
+        var prior = state.done[l.id] || { best: 0, passed: false };
+        state.done[l.id] = Object.assign({}, prior, { hard: Math.max(prior.hard || 0, score), hardTried: true });
+        save();
+        hardMount.append(h("div", { class: "q-card score" },
+          h("h2", { text: score >= 60 ? "어려운 문제인데 잘했어요!" : "심화 문제는 틀려도 괜찮아요" }),
+          h("p", { class: "big", text: score + "점" }),
+          h("p", { text: l.hard.length + "문제 중 " + right + "문제를 맞혔어요. 틀린 문제는 오답 노트에 모아 두었어요." }),
+          h("div", { class: "row" }, h("button", { class: "btn", type: "button", text: "다시 풀기", onclick: startHard }))));
+      } });
+    }
+    hardIntro();
+    var hardSec = l.hard.length ? h("section", { class: "sec" }, h("h2", { text: "심화 문제" }),
+      h("p", { text: "확인 문제를 통과한 뒤에 도전해 보세요. 시험에서 자주 틀리는 함정과 문장을 직접 바꿔 쓰는 문제가 나와요. 통과 점수에는 들어가지 않아요." }),
+      hardMount) : null;
     var nav = h("nav", { class: "foot-nav", "aria-label": "수업 이동" },
       prev ? h("a", { href: "#lesson-" + prev.id, text: "← " + prev.title }) : h("span"),
       next ? h("a", { href: "#lesson-" + next.id, text: next.title + " →" }) : h("span"));
-    return [head, legend()].concat(secs, [traps, askBox(l), quiz, nav]);
+    return [head, legend()].concat(secs, [traps, askBox(l), quiz, hardSec, nav]);
   }
 
   /* ---------- 화면: 실력 진단 ---------- */
@@ -457,20 +490,21 @@
   function viewMix() {
     var studied = LESSONS.filter(function (l) { return state.done[l.id]; });
     var mount = h("div", { class: "quiz" });
-    function go(lessons) {
-      var qs = shuffle(allQuestions(lessons)).slice(0, 10);
+    function go(lessons, hard) {
+      var qs = shuffle(allQuestions(lessons, hard)).slice(0, 10);
       runQuiz(mount, qs, { showLesson: true, onDone: function (right) {
         mount.append(h("div", { class: "q-card score" },
           h("h2", { text: "수고했어요" }),
           h("p", { class: "big", text: Math.round(right / qs.length * 100) + "점" }),
           h("p", { text: qs.length + "문제 중 " + right + "문제를 맞혔어요. 틀린 문제는 오답 노트로 들어갔어요." }),
-          h("div", { class: "row" }, h("button", { class: "btn main", type: "button", text: "10문제 더 풀기", onclick: function () { go(lessons); } }), h("a", { class: "btn", href: "#notes", text: "오답 노트 보기" }))));
+          h("div", { class: "row" }, h("button", { class: "btn main", type: "button", text: "10문제 더 풀기", onclick: function () { go(lessons, hard); } }), h("a", { class: "btn", href: "#notes", text: "오답 노트 보기" }))));
       } });
     }
     go(studied.length ? studied : LESSONS);
     var scope = h("div", { class: "row" },
       h("span", { class: "note", text: studied.length ? "공부한 수업 " + studied.length + "개에서 내고 있어요." : "아직 공부한 수업이 없어서 전체 범위에서 내고 있어요." }),
-      studied.length && studied.length < LESSONS.length ? h("button", { class: "btn quiet", type: "button", text: "전체 범위로 바꾸기", onclick: function () { go(LESSONS); } }) : null);
+      studied.length && studied.length < LESSONS.length ? h("button", { class: "btn quiet", type: "button", text: "전체 범위로 바꾸기", onclick: function () { go(LESSONS); } }) : null,
+      h("button", { class: "btn quiet", type: "button", text: "심화 문제만 풀기", onclick: function () { go(studied.length ? studied : LESSONS, true); } }));
     return [h("div", { class: "lesson-head" }, h("h1", { text: "섞어 풀기" }), h("p", { text: "여러 수업의 문제를 10개씩 섞어서 내요. 시험 전에 풀어 보기 좋아요." })), scope, mount];
   }
 
